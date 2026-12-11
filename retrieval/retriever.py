@@ -5,8 +5,8 @@ import os
 import re
 from typing import List, Dict, Any, Optional
 from langchain_chroma import Chroma
-from langchain_huggingface import HuggingFaceEmbeddings
-from ingestion.constants import EMBEDDING_MODEL_NAME, VECTOR_DB_PATH
+from ingestion.constants import VECTOR_DB_PATH
+from retrieval.session_retriever import get_shared_embeddings
 import chromadb
 
 # Step 1: Implementation of ChromaDB connection
@@ -67,11 +67,7 @@ class Retriever:
     # Helper functions are now imported from utils.py for modularity
 
     def __init__(self, filtered_ids: Optional[List[str]] = None, query: Optional[str] = None):
-        self.embeddings = HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL_NAME,
-            model_kwargs={"device": "cpu"},
-            encode_kwargs={"normalize_embeddings": True},
-        )
+        self.embeddings = get_shared_embeddings()  # same model instance as upload search
         self.vector_store = None
         self.is_available = False
 

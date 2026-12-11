@@ -626,3 +626,10 @@ with tab_upload:
             "Upload documents above to get started.</p>",
             unsafe_allow_html=True,
         )
+
+# ─────────────────────────────────────────────
+# WARM-UP: load the embedding model + vector store once per server process,
+# after the page has rendered, so the first question doesn't pay the ~10 s load.
+# ─────────────────────────────────────────────
+from generation.generator import _get_retriever
+_get_retriever()
