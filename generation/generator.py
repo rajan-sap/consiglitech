@@ -1,15 +1,20 @@
 
 import re
+import threading
 from llm_config import llm_client as client, LLM_MODEL, truncate_context
 
 # Lazy imports — retrieval depends on chromadb which can fail at import time
 _retriever = None
+_retriever_lock = threading.Lock()
 
 def _get_retriever():
+    # Locked so a question asked while the background warm-up is still loading
+    # waits for that load rather than starting a second one.
     global _retriever
-    if _retriever is None:
-        from retrieval.retriever import Retriever
-        _retriever = Retriever()
+    with _retriever_lock:
+        if _retriever is None:
+            from retrieval.retriever import Retriever
+            _retriever = Retriever()
     return _retriever
 
 

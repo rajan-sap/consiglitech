@@ -5,6 +5,8 @@ Creates an ephemeral ChromaDB collection that lives only for the duration
 of a Streamlit session.  No disk writes, works on Streamlit Cloud.
 """
 
+import functools
+import threading
 from typing import Dict, List, Optional
 
 import chromadb
@@ -15,31 +17,27 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from ingestion.constants import EMBEDDING_MODEL_NAME
 
 
+_embeddings_lock = threading.Lock()
+
+
+@functools.cache
+def _load_embeddings() -> HuggingFaceEmbeddings:
+    return HuggingFaceEmbeddings(
+        model_name=EMBEDDING_MODEL_NAME,
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},
+    )
+
+
 def get_shared_embeddings() -> HuggingFaceEmbeddings:
-    """Return a cached embedding model instance.
+    """Return the one embedding model instance for this process.
 
-    When running inside Streamlit, the @st.cache_resource decorator ensures
-    the 109 MB model is loaded only once across all sessions.  Outside
-    Streamlit (tests, scripts) it falls back to a plain singleton.
+    A plain process-wide cache (not st.cache_resource) so it can be loaded
+    from a background thread with no spinner; the lock makes a caller that
+    arrives mid-load wait for that load instead of starting a second one.
     """
-    try:
-        import streamlit as st
-
-        @st.cache_resource
-        def _load():
-            return HuggingFaceEmbeddings(
-                model_name=EMBEDDING_MODEL_NAME,
-                model_kwargs={"device": "cpu"},
-                encode_kwargs={"normalize_embeddings": True},
-            )
-
-        return _load()
-    except Exception:
-        return HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL_NAME,
-            model_kwargs={"device": "cpu"},
-            encode_kwargs={"normalize_embeddings": True},
-        )
+    with _embeddings_lock:
+        return _load_embeddings()
 
 
 class SessionRetriever:
