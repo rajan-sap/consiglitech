@@ -93,7 +93,8 @@ section[data-testid="stSidebar"] hr { border-color: #1e222b; margin: 0.5rem 0; }
 [data-testid="stChatMessageAvatarUser"] { background: #2a2d35 !important; color: #8b919a !important; width: auto !important; padding: 0 0.5rem; }
 [data-testid="stChatMessageAvatarUser"] > * { display: none; }
 [data-testid="stChatMessageAvatarUser"]::after { content: "You"; font-size: 0.75rem; font-weight: 600; }
-[data-testid="stChatMessageContent"] { line-height: 1.6; font-size: 0.95rem; color: #a0a7b0; }
+[data-testid="stChatMessageContent"] { line-height: 1.55; color: #a0a7b0; }
+[data-testid="stChatMessageContent"] :is(p, li, td, th) { font-size: 0.875rem; }
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {
     color: #bcc5d0; text-align: right;
 }
