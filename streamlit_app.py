@@ -26,7 +26,7 @@ if not LLM_API_KEY:
     st.warning(
         "⚠️ **LLM API key not found.** The app cannot generate answers.\n\n"
         "If you're running locally, create `.streamlit/secrets.toml` with:\n"
-        "```\nGEMINI_API_KEY = \"your_key_here\"\n```\n\n"
+        "```\nOPENROUTER_API_KEY = \"your_key_here\"\n```\n\n"
         "On Streamlit Cloud, go to **Settings → Secrets** and add the key there.",
         icon="🔑",
     )
@@ -428,7 +428,9 @@ with st.sidebar:
 
     # ── Tech Stack ──
     st.markdown("##### Stack")
-    if LLM_BASE_URL and "groq" in LLM_BASE_URL:
+    if LLM_BASE_URL and "openrouter" in LLM_BASE_URL:
+        _llm_provider = "OpenRouter"
+    elif LLM_BASE_URL and "groq" in LLM_BASE_URL:
         _llm_provider = "Groq"
     elif LLM_BASE_URL and "localhost" in LLM_BASE_URL:
         _llm_provider = "LM Studio"

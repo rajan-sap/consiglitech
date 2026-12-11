@@ -31,7 +31,7 @@ A RAG-based document intelligence app that lets you chat with company annual rep
 | Component | Technology |
 |---|---|
 | Frontend | Streamlit |
-| LLM | Google Gemini 2.5 Flash (OpenAI-compatible endpoint) |
+| LLM | OpenRouter — NVIDIA Nemotron 3 Ultra, free tier (OpenAI-compatible endpoint) |
 | Embeddings | BAAI/bge-base-en-v1.5 (768 dims) |
 | Vector DB | ChromaDB |
 | Orchestration | LangChain |
@@ -128,10 +128,10 @@ pip install -r requirements.txt
 Create `.streamlit/secrets.toml`:
 
 ```toml
-GEMINI_API_KEY = "your-key-here"
+OPENROUTER_API_KEY = "your-key-here"
 ```
 
-Get a free Gemini API key at [aistudio.google.com](https://aistudio.google.com).
+Get a free OpenRouter API key at [openrouter.ai/keys](https://openrouter.ai/keys).
 
 ### 3. Run the app
 
@@ -156,7 +156,8 @@ All LLM settings are in `llm_config.py`. Switch providers by changing the base U
 
 | Provider | Base URL | Model |
 |---|---|---|
-| Gemini (default) | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.5-flash` |
+| OpenRouter (default) | `https://openrouter.ai/api/v1` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.5-flash` |
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
 | OpenAI | `None` (default) | `gpt-4-1106-preview` |
 | LM Studio (local) | `http://localhost:1234/v1` | `local-model` |
