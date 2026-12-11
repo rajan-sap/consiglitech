@@ -517,7 +517,8 @@ with tab_kb:
         else:
             try:
                 with st.spinner("Searching documents..."):
-                    answer = generate_answer(query)
+                    chunks = generate_answer(query, stream=True)  # plan + retrieve happen here
+                answer = st.write_stream(chunks)  # answer text appears as it's generated
                 st.session_state.query_count += 1
                 if st.session_state.query_count >= MAX_FREE_QUERIES:
                     st.session_state.limit_hit_time = time.time()
@@ -613,7 +614,8 @@ with tab_upload:
             else:
                 try:
                     with st.spinner("Searching your documents..."):
-                        answer = generate_answer_for_uploads(query, st.session_state.user_retriever)
+                        chunks = generate_answer_for_uploads(query, st.session_state.user_retriever, stream=True)
+                    answer = st.write_stream(chunks)
                     st.session_state.query_count += 1
                 except Exception as e:
                     error_type = type(e).__name__

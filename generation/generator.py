@@ -116,6 +116,16 @@ MSG_NO_CONTEXT = (
 
 # ─── LLM call helpers ────────────────────────────────────────────────────────
 
+def _stream_text(messages, temperature):
+    """Yield the answer text as it arrives. Reasoning tokens (content=None) are skipped."""
+    stream = client.chat.completions.create(
+        model=LLM_MODEL, messages=messages, temperature=temperature, stream=True,
+    )
+    for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
+
+
 def _complete(messages, temperature):
     response = client.chat.completions.create(
         model=LLM_MODEL, messages=messages, temperature=temperature,
@@ -160,7 +170,7 @@ def _prepare(query, document_filter):
     return messages, 0.1, context
 
 
-def generate_answer(query, return_details=False, document_filter=None):
+def generate_answer(query, return_details=False, document_filter=None, stream=False):
     """
     Generate an answer using the RAG pipeline (plan + retrieve + generate).
     General/meta questions are answered directly without retrieval; document
@@ -170,17 +180,24 @@ def generate_answer(query, return_details=False, document_filter=None):
         query: The user's question.
         return_details: If True, return a dict with answer, context, and raw response.
         document_filter: Optional metadata filter to restrict search to specific documents.
+        stream: If True, return an iterator of text chunks (for st.write_stream).
+                Planning and retrieval run before this returns; only the final
+                answer is streamed.
 
     Returns:
-        str (default) or dict with 'answer', 'context', 'response' keys.
+        str (default), an iterator of str (stream=True),
+        or dict with 'answer', 'context', 'response' keys (return_details=True).
     """
     prepared = _prepare(query, document_filter)
     if isinstance(prepared, str):  # fixed message, no LLM answer
         if return_details:
             return {"answer": prepared, "context": "", "response": None}
-        return prepared
+        return iter([prepared]) if stream else prepared
 
     messages, temperature, context = prepared
+    if stream and not return_details:
+        return _stream_text(messages, temperature)
+
     answer, response = _complete(messages, temperature)
     if return_details:
         return {"answer": answer, "context": context, "response": response}
@@ -189,11 +206,12 @@ def generate_answer(query, return_details=False, document_filter=None):
 
 # ─── Upload-aware Answer Generation ────────────────────────────────────────
 
-def generate_answer_for_uploads(query: str, session_retriever) -> str:
+def generate_answer_for_uploads(query: str, session_retriever, stream=False):
     """Generate an answer from user-uploaded documents.
 
     Simpler path than the default KB: no query planning, no metadata
     filtering — just vector search + LLM.
+    stream=True returns an iterator of text chunks instead of a string.
     """
     results = session_retriever.search(query, k=5)
 
@@ -202,7 +220,7 @@ def generate_answer_for_uploads(query: str, session_retriever) -> str:
             "I couldn't find relevant information in your uploaded documents. "
             "Try rephrasing your question or uploading additional files."
         )
-        return msg
+        return iter([msg]) if stream else msg
 
     context = "\n\n".join(
         f"Document: {r['metadata'].get('file_name', 'unknown')}, "
@@ -220,4 +238,6 @@ def generate_answer_for_uploads(query: str, session_retriever) -> str:
         {"role": "system", "content": SYSTEM_PROMPT_UPLOAD_RAG},
         {"role": "user", "content": prompt},
     ]
+    if stream:
+        return _stream_text(messages, 0.1)
     return _complete(messages, 0.1)[0]

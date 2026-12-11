@@ -1,7 +1,7 @@
 """
 Unit tests — Generator module (mocked LLM)
 
-Tests plan_query, is_general_query, generate_answer,
+Tests plan_query, is_general_query, generate_answer (incl. streaming),
 and generate_answer_for_uploads
 using a mocked OpenAI client. No network or API key required.
 """
@@ -228,3 +228,36 @@ class TestGenerateAnswerForUploads:
 
         mock_retriever.search.assert_called_once_with("query", k=5)
 
+
+# ── Streaming ───────────────────────────────────────────────────────────────
+
+def _stream_chunks(*parts):
+    chunks = []
+    for p in parts:
+        c = MagicMock()
+        c.choices = [MagicMock()]
+        c.choices[0].delta.content = p
+        chunks.append(c)
+    return iter(chunks)
+
+
+class TestStreaming:
+
+    @patch("generation.generator.client")
+    def test_stream_yields_text_and_skips_reasoning_chunks(self, mock_client):
+        mock_client.chat.completions.create.side_effect = [
+            _mock_response("GENERAL"),
+            _stream_chunks(None, "Hello", None, " there!"),  # None = reasoning-only chunk
+        ]
+        from generation.generator import generate_answer
+        assert "".join(generate_answer("Hi", stream=True)) == "Hello there!"
+
+    @patch("generation.generator.client")
+    def test_upload_stream(self, mock_client):
+        mock_client.chat.completions.create.return_value = _stream_chunks("Growth ", "was 12%.")
+        mock_retriever = MagicMock()
+        mock_retriever.search.return_value = [
+            {"document": "text", "metadata": {"file_name": "a.pdf", "page_number": 1}, "cosine_similarity": 0.9}
+        ]
+        from generation.generator import generate_answer_for_uploads
+        assert "".join(generate_answer_for_uploads("q", mock_retriever, stream=True)) == "Growth was 12%."
