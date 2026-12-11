@@ -133,6 +133,34 @@ def _complete(messages, temperature):
     return (response.choices[0].message.content or "").strip(), response
 
 
+# ─── Answer cache ────────────────────────────────────────────────────────────
+# ponytail: in-process dict shared by all sessions (the knowledge base is the same for
+# everyone). Lost on restart; move to Redis or disk if multiple replicas ever run.
+
+_answer_cache = {}
+_ANSWER_CACHE_MAX = 256
+
+
+def _cache_key(query, document_filter):
+    return " ".join(query.lower().split()), repr(sorted((document_filter or {}).items()))
+
+
+def _remember(key, answer):
+    if not answer:
+        return
+    if len(_answer_cache) >= _ANSWER_CACHE_MAX:
+        _answer_cache.pop(next(iter(_answer_cache)))  # drop the oldest entry
+    _answer_cache[key] = answer
+
+
+def _stream_and_remember(key, messages, temperature):
+    parts = []
+    for text in _stream_text(messages, temperature):
+        parts.append(text)
+        yield text
+    _remember(key, "".join(parts).strip())
+
+
 # ─── Answer Generation ───────────────────────────────────────────────────────
 
 def _prepare(query, document_filter):
@@ -174,7 +202,7 @@ def generate_answer(query, return_details=False, document_filter=None, stream=Fa
     """
     Generate an answer using the RAG pipeline (plan + retrieve + generate).
     General/meta questions are answered directly without retrieval; document
-    questions go through the full RAG pipeline.
+    questions go through the full RAG pipeline. Answers are cached per query.
 
     Args:
         query: The user's question.
@@ -188,6 +216,11 @@ def generate_answer(query, return_details=False, document_filter=None, stream=Fa
         str (default), an iterator of str (stream=True),
         or dict with 'answer', 'context', 'response' keys (return_details=True).
     """
+    key = _cache_key(query, document_filter)
+    if key in _answer_cache and not return_details:
+        cached = _answer_cache[key]
+        return iter([cached]) if stream else cached
+
     prepared = _prepare(query, document_filter)
     if isinstance(prepared, str):  # fixed message, no LLM answer
         if return_details:
@@ -196,9 +229,10 @@ def generate_answer(query, return_details=False, document_filter=None, stream=Fa
 
     messages, temperature, context = prepared
     if stream and not return_details:
-        return _stream_text(messages, temperature)
+        return _stream_and_remember(key, messages, temperature)
 
     answer, response = _complete(messages, temperature)
+    _remember(key, answer)
     if return_details:
         return {"answer": answer, "context": context, "response": response}
     return answer
@@ -210,7 +244,7 @@ def generate_answer_for_uploads(query: str, session_retriever, stream=False):
     """Generate an answer from user-uploaded documents.
 
     Simpler path than the default KB: no query planning, no metadata
-    filtering — just vector search + LLM.
+    filtering, no cache (uploads differ per session) — just vector search + LLM.
     stream=True returns an iterator of text chunks instead of a string.
     """
     results = session_retriever.search(query, k=5)

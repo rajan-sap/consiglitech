@@ -1,7 +1,7 @@
 """
 Unit tests — Generator module (mocked LLM)
 
-Tests plan_query, is_general_query, generate_answer (incl. streaming),
+Tests plan_query, is_general_query, generate_answer (incl. streaming + cache),
 and generate_answer_for_uploads
 using a mocked OpenAI client. No network or API key required.
 """
@@ -10,6 +10,15 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _empty_answer_cache():
+    """The answer cache is module-level; keep tests independent."""
+    from generation import generator
+    generator._answer_cache.clear()
+    yield
+    generator._answer_cache.clear()
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
@@ -229,7 +238,7 @@ class TestGenerateAnswerForUploads:
         mock_retriever.search.assert_called_once_with("query", k=5)
 
 
-# ── Streaming ───────────────────────────────────────────────────────────────
+# ── Streaming + Cache ───────────────────────────────────────────────────────
 
 def _stream_chunks(*parts):
     chunks = []
@@ -241,7 +250,7 @@ def _stream_chunks(*parts):
     return iter(chunks)
 
 
-class TestStreaming:
+class TestStreamingAndCache:
 
     @patch("generation.generator.client")
     def test_stream_yields_text_and_skips_reasoning_chunks(self, mock_client):
@@ -251,6 +260,39 @@ class TestStreaming:
         ]
         from generation.generator import generate_answer
         assert "".join(generate_answer("Hi", stream=True)) == "Hello there!"
+
+    @patch("generation.generator.client")
+    def test_repeat_question_is_served_from_cache(self, mock_client):
+        mock_client.chat.completions.create.side_effect = [
+            _mock_response("GENERAL"),
+            _mock_response("I am DocIntel."),
+        ]
+        from generation.generator import generate_answer
+        first = generate_answer("Who are you?")
+        second = generate_answer("  who ARE you? ")  # same question, different spacing/case
+        assert first == second == "I am DocIntel."
+        assert mock_client.chat.completions.create.call_count == 2  # no extra calls for the repeat
+
+    @patch("generation.generator.client")
+    def test_streamed_answer_is_cached(self, mock_client):
+        mock_client.chat.completions.create.side_effect = [
+            _mock_response("GENERAL"),
+            _stream_chunks("Hel", "lo"),
+        ]
+        from generation.generator import generate_answer
+        assert "".join(generate_answer("Hi", stream=True)) == "Hello"
+        assert "".join(generate_answer("Hi", stream=True)) == "Hello"
+        assert mock_client.chat.completions.create.call_count == 2
+
+    @patch("generation.generator._get_retriever")
+    @patch("generation.generator.client")
+    def test_fixed_messages_are_not_cached(self, mock_client, mock_get_ret):
+        """'Knowledge base unavailable' must not stick once the store comes back."""
+        mock_get_ret.return_value = MagicMock(is_available=False)
+        mock_client.chat.completions.create.return_value = _mock_response("DOCUMENT")
+        from generation import generator
+        generator.generate_answer("Tesla revenue?")
+        assert generator._answer_cache == {}
 
     @patch("generation.generator.client")
     def test_upload_stream(self, mock_client):
