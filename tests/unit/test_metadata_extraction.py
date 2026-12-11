@@ -1,9 +1,10 @@
 """
-Unit tests — Metadata Extraction + Query Decomposition
+Unit tests — Metadata Extraction
 
-These validate the pure-logic functions in retrieval/utils.py
-that parse company names, years, and document types out of queries.
-No LLM calls needed for extract_metadata_from_query.
+These validate the pure-logic retrieval code in retrieval/retriever.py
+(the code the app actually runs): parsing company names, years, and document
+types out of queries.
+No LLM calls and no vector store needed.
 """
 
 import pytest
@@ -12,84 +13,72 @@ pytestmark = pytest.mark.unit
 
 
 class TestExtractMetadata:
-    """Tests for retrieval.utils.extract_metadata_from_query."""
+    """Tests for retrieval.retriever.extract_metadata_from_query."""
 
     def _extract(self, query):
-        from retrieval.utils import extract_metadata_from_query
+        from retrieval.retriever import extract_metadata_from_query
         return extract_metadata_from_query(query)
 
-    # ── Company detection ────────────────────────────────────────────────
+    # ── Company detection (always a list, or None) ───────────────────────
 
     def test_detects_bmw(self):
-        meta = self._extract("What was BMW's revenue in 2023?")
-        assert meta["company"] == "BMW"
+        assert self._extract("What was BMW's revenue in 2023?")["company"] == ["BMW"]
 
     def test_detects_ford(self):
-        meta = self._extract("Summarize Ford's annual report")
-        assert meta["company"] == "Ford"
+        assert self._extract("Summarize Ford's annual report")["company"] == ["Ford"]
 
     def test_detects_tesla(self):
-        meta = self._extract("Tesla vehicle deliveries last year")
-        assert meta["company"] == "Tesla"
+        assert self._extract("Tesla vehicle deliveries last year")["company"] == ["Tesla"]
 
     def test_case_insensitive_company(self):
-        meta = self._extract("What was bmw revenue?")
-        assert meta["company"] == "BMW"
+        assert self._extract("What was bmw revenue?")["company"] == ["BMW"]
+
+    def test_detects_multiple_companies(self):
+        assert self._extract("Compare BMW's and Ford's EBIT (2023)?")["company"] == ["BMW", "Ford"]
 
     def test_no_company(self):
-        meta = self._extract("What is machine learning?")
-        assert meta["company"] is None
+        assert self._extract("What is machine learning?")["company"] is None
 
     # ── Year extraction ──────────────────────────────────────────────────
 
     def test_extracts_year(self):
-        meta = self._extract("BMW revenue in 2023")
-        assert meta["year"] == "2023"
+        assert self._extract("BMW revenue in 2023")["year"] == "2023"
 
     def test_extracts_first_year(self):
-        meta = self._extract("Compare 2021 and 2022 revenue")
-        assert meta["year"] in ("2021", "2022")  # first match
+        assert self._extract("Compare 2021 and 2022 revenue")["year"] == "2021"
 
     def test_no_year(self):
-        meta = self._extract("Overall BMW strategy")
-        assert meta["year"] is None
+        assert self._extract("Overall BMW strategy")["year"] is None
 
     def test_rejects_non_year_numbers(self):
-        """4-digit numbers below 2000 should not be treated as years."""
-        meta = self._extract("Page 1234 of the report")
-        # 1234 doesn't match 20XX pattern
-        assert meta["year"] is None
+        """4-digit numbers outside 20XX should not be treated as years."""
+        assert self._extract("Page 1234 of the report")["year"] is None
 
     # ── Document type ────────────────────────────────────────────────────
 
     def test_detects_annual_report(self):
-        meta = self._extract("BMW annual report highlights")
-        assert meta["document_type"] == "Annual Report"
+        assert self._extract("BMW annual report highlights")["document_type"] == "Annual Report"
 
     def test_detects_news_article(self):
-        meta = self._extract("Latest news article about Ford")
-        assert meta["document_type"] == "News Article"
+        assert self._extract("Latest news article about Ford")["document_type"] == "News Article"
 
-    def test_no_doc_type(self):
-        meta = self._extract("What was Tesla revenue?")
-        assert meta["document_type"] is None
+    def test_company_with_financial_keyword_means_annual_report(self):
+        assert self._extract("What was Tesla revenue?")["document_type"] == "Annual Report"
+
+    def test_no_company_defaults_to_news(self):
+        assert self._extract("What is machine learning?")["document_type"] == "News Article"
+
+    def test_company_without_keyword_has_no_doc_type(self):
+        assert self._extract("Overall BMW strategy")["document_type"] is None
 
     # ── Combined ─────────────────────────────────────────────────────────
 
     def test_all_fields_present(self):
         meta = self._extract("Ford's annual report for 2022")
-        assert meta["company"] == "Ford"
-        assert meta["year"] == "2022"
-        assert meta["document_type"] == "Annual Report"
+        assert meta == {"company": ["Ford"], "year": "2022", "document_type": "Annual Report"}
 
     def test_empty_query(self):
         meta = self._extract("")
         assert meta["company"] is None
         assert meta["year"] is None
-        assert meta["document_type"] is None
 
-    def test_special_characters(self):
-        """Queries with unusual punctuation should not crash."""
-        meta = self._extract("BMW's/Ford's EBIT (2023)?")
-        assert meta["company"] in ("BMW", "Ford")  # picks first
-        assert meta["year"] == "2023"
