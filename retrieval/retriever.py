@@ -157,8 +157,9 @@ class Retriever:
             if metadata_filter:
                 filter_to_use = {k: v for k, v in metadata_filter.items() if v is not None}
 
-                if "company" in filter_to_use and isinstance(filter_to_use["company"], list):
-                    del filter_to_use["company"]
+                company = filter_to_use.get("company")
+                if isinstance(company, list):
+                    filter_to_use["company"] = company[0] if len(company) == 1 else {"$in": company}
 
                 if len(filter_to_use) == 0:
                     chroma_filter = None

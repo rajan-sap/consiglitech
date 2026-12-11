@@ -1,11 +1,13 @@
 """
-Unit tests — Metadata Extraction
+Unit tests — Metadata Extraction and Search Filters
 
 These validate the pure-logic retrieval code in retrieval/retriever.py
 (the code the app actually runs): parsing company names, years, and document
-types out of queries.
+types out of queries, and turning them into ChromaDB filters.
 No LLM calls and no vector store needed.
 """
+
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -81,4 +83,34 @@ class TestExtractMetadata:
         meta = self._extract("")
         assert meta["company"] is None
         assert meta["year"] is None
+
+
+class TestSearchFilter:
+    """Retriever.search must turn extracted metadata into a real ChromaDB filter."""
+
+    def _filter_used(self, metadata_filter):
+        from retrieval.retriever import Retriever
+        r = Retriever.__new__(Retriever)  # skip loading the embedding model
+        r.is_available = True
+        r.vector_store = MagicMock()
+        r.vector_store.similarity_search_with_score.return_value = []
+        r.search("q", k=3, metadata_filter=metadata_filter)
+        return r.vector_store.similarity_search_with_score.call_args.kwargs["filter"]
+
+    def test_single_company_list_is_applied(self):
+        assert self._filter_used({"company": ["BMW"], "year": None, "document_type": None}) == {"company": "BMW"}
+
+    def test_multiple_companies_use_in(self):
+        f = self._filter_used({"company": ["BMW", "Ford"], "year": None, "document_type": None})
+        assert f == {"company": {"$in": ["BMW", "Ford"]}}
+
+    def test_company_combined_with_year(self):
+        f = self._filter_used({"company": ["Ford"], "year": "2022", "document_type": "Annual Report"})
+        assert f == {"$and": [{"company": "Ford"}, {"year": "2022"}, {"document_type": "Annual Report"}]}
+
+    def test_string_company_passes_through(self):
+        assert self._filter_used({"company": "Ford"}) == {"company": "Ford"}
+
+    def test_empty_filter_is_none(self):
+        assert self._filter_used({"company": None, "year": None}) is None
 
