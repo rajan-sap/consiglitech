@@ -38,9 +38,9 @@ def is_general_query(query: str) -> bool:
                 {"role": "user", "content": query},
             ],
             temperature=0.2,
-            max_tokens=10,
+            max_tokens=1024,  # reasoning models spend tokens thinking before the one-word label
         )
-        label = response.choices[0].message.content.strip().upper()
+        label = (response.choices[0].message.content or "").strip().upper()
         return "GENERAL" in label
     except Exception:
         # On any failure, fall back to document route (safer default)
