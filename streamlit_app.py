@@ -79,27 +79,18 @@ section[data-testid="stSidebar"] * { color: #8b919a !important; font-size: 0.88r
 section[data-testid="stSidebar"] { min-width: 270px !important; max-width: 300px !important; }
 section[data-testid="stSidebar"] hr { border-color: #1e222b; margin: 0.5rem 0; }
 
-/* ── Chat bubbles ── */
-.chat-row { display: flex; margin: 0.6rem 0; align-items: flex-start; gap: 0.6rem; }
-.chat-row.user { flex-direction: row-reverse; }
-.chat-avatar {
-    width: 26px; height: 26px; border-radius: 50%;
-    display: flex; align-items: center; justify-content: center;
-    flex-shrink: 0; font-size: 0.8rem; font-weight: 600;
+/* ── Chat bubbles (styles st.chat_message, used for history and live streaming) ── */
+[data-testid="stChatMessage"] {
+    background: #181c24; border: 1px solid #1e222b; border-radius: 0.7rem;
+    padding: 0.85rem 1.1rem; margin: 0.6rem 0; max-width: 85%;
 }
-.chat-avatar.user-av { background: #2a2d35; color: #8b919a; }
-.chat-avatar.bot-av  { background: #1c2028; color: #6b7280; }
-.chat-bubble {
-    max-width: 70%; padding: 0.85rem 1.1rem; border-radius: 0.7rem;
-    line-height: 1.6; font-size: 0.95rem;
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+    background: #1a2332; border-color: #232d3b;
+    flex-direction: row-reverse; margin-left: auto; max-width: 70%;
 }
-.chat-bubble.user-bubble {
-    background: #1a2332; color: #bcc5d0;
-    border: 1px solid #232d3b;
-}
-.chat-bubble.bot-bubble {
-    background: #181c24; color: #a0a7b0;
-    border: 1px solid #1e222b;
+[data-testid="stChatMessageContent"] { line-height: 1.6; font-size: 0.95rem; color: #a0a7b0; }
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {
+    color: #bcc5d0; text-align: right;
 }
 
 /* ── Input area ── */
@@ -295,17 +286,11 @@ def extract_metadata_from_filename(filename):
 # HELPER: render chat messages
 # ─────────────────────────────────────────────
 def render_chat(messages):
+    # Same st.chat_message container the live stream uses, so a finished answer
+    # looks exactly like it did while it was being generated (markdown included).
     for msg in messages:
-        if msg["role"] == "user":
-            avatar_class, bubble_class, row_class, avatar_text = "user-av", "user-bubble", "user", "You"
-        else:
-            avatar_class, bubble_class, row_class, avatar_text = "bot-av", "bot-bubble", "", "DI"
-        st.markdown(f"""
-        <div class="chat-row {row_class}">
-            <div class="chat-avatar {avatar_class}">{avatar_text}</div>
-            <div class="chat-bubble {bubble_class}">{msg['content']}</div>
-        </div>
-        """, unsafe_allow_html=True)
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
 
 
 # ─────────────────────────────────────────────
@@ -516,9 +501,10 @@ with tab_kb:
             answer = "You've reached the free chat limit (10 queries per hour). This is a beta version with limited resources. Please try again later."
         else:
             try:
-                with st.spinner("Searching documents..."):
-                    chunks = generate_answer(query, stream=True)  # plan + retrieve happen here
-                answer = st.write_stream(chunks)  # answer text appears as it's generated
+                with st.chat_message("assistant"):
+                    with st.spinner("Searching documents..."):
+                        chunks = generate_answer(query, stream=True)  # plan + retrieve happen here
+                    answer = st.write_stream(chunks)  # answer text appears as it's generated
                 st.session_state.query_count += 1
                 if st.session_state.query_count >= MAX_FREE_QUERIES:
                     st.session_state.limit_hit_time = time.time()
@@ -613,9 +599,10 @@ with tab_upload:
                 answer = "You've reached the free chat limit (10 queries). This is a beta version with limited resources. Thank you for trying DocIntel!"
             else:
                 try:
-                    with st.spinner("Searching your documents..."):
-                        chunks = generate_answer_for_uploads(query, st.session_state.user_retriever, stream=True)
-                    answer = st.write_stream(chunks)
+                    with st.chat_message("assistant"):
+                        with st.spinner("Searching your documents..."):
+                            chunks = generate_answer_for_uploads(query, st.session_state.user_retriever, stream=True)
+                        answer = st.write_stream(chunks)
                     st.session_state.query_count += 1
                 except Exception as e:
                     error_type = type(e).__name__
