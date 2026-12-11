@@ -13,38 +13,65 @@ def _get_retriever():
     return _retriever
 
 
-# ─── Query Intent Classification (LLM-based) ────────────────────────────────
+# ─── Query Planning: routing + decomposition in ONE LLM call ────────────────
 
-CLASSIFY_SYSTEM_PROMPT = (
-    "You are an intent classifier for a document-intelligence assistant called DocIntel. "
-    "DocIntel has access to annual reports from BMW, Ford, and Tesla.\n\n"
-    "Classify the user's query into exactly ONE of these categories:\n"
-    "  DOCUMENT — the query asks about company data, financials, reports, risks, strategy, "
-    "or anything that would require looking up information from the annual reports.\n"
-    "  GENERAL  — the query is a greeting, small talk, a question about the assistant itself, "
-    "general knowledge, or anything that does NOT need document retrieval.\n\n"
-    "Reply with a SINGLE word: DOCUMENT or GENERAL. Nothing else."
+PLAN_SYSTEM_PROMPT = (
+    "You plan queries for DocIntel, a document-intelligence assistant with access to "
+    "annual reports from BMW, Ford, and Tesla.\n\n"
+    "If the query is a greeting, small talk, a question about the assistant itself, or general "
+    "knowledge that does NOT need the reports, reply with the single word: GENERAL\n\n"
+    "Otherwise, break the query into atomic factual questions, one per line. Each question must be "
+    "self-contained and name the company and year it is about. If the query already asks for a "
+    "single fact, return it as one question. Output only the questions: no numbering, no explanations."
 )
 
+PLAN_EXAMPLES = [
+    {"role": "user", "content": "Provide a summary of revenue figures for Tesla, BMW, and Ford in 2022 and 2023."},
+    {"role": "assistant", "content": (
+        "What was Tesla's revenue in 2022?\n"
+        "What was Tesla's revenue in 2023?\n"
+        "What was BMW's revenue in 2022?\n"
+        "What was BMW's revenue in 2023?\n"
+        "What was Ford's revenue in 2022?\n"
+        "What was Ford's revenue in 2023?"
+    )},
+    {"role": "user", "content": "Hi! What can you help me with?"},
+    {"role": "assistant", "content": "GENERAL"},
+]
 
-def is_general_query(query: str) -> bool:
-    """Use the LLM to classify whether a query needs document retrieval.
-    Returns True for general/meta queries, False for document queries."""
+
+def plan_query(query: str):
+    """Route and decompose a query with one LLM call.
+
+    Returns None for general/meta queries (no retrieval needed),
+    otherwise the list of sub-questions to search for.
+    On any failure, falls back to searching the query as-is (safer default).
+    """
     try:
         response = client.chat.completions.create(
             model=LLM_MODEL,
             messages=[
-                {"role": "system", "content": CLASSIFY_SYSTEM_PROMPT},
+                {"role": "system", "content": PLAN_SYSTEM_PROMPT},
+                *PLAN_EXAMPLES,
                 {"role": "user", "content": query},
             ],
             temperature=0.2,
-            max_tokens=1024,  # reasoning models spend tokens thinking before the one-word label
         )
-        label = (response.choices[0].message.content or "").strip().upper()
-        return "GENERAL" in label
+        content = response.choices[0].message.content or ""
     except Exception:
-        # On any failure, fall back to document route (safer default)
-        return False
+        return [query]
+
+    # Strip any list markers the model adds anyway ("1. ", "- ", "* ")
+    lines = [re.sub(r"^\s*(?:\d+[.)]|[-*•])\s*", "", l).strip() for l in content.splitlines()]
+    lines = [l for l in lines if l]
+    if [l.upper() for l in lines] == ["GENERAL"]:
+        return None
+    return lines or [query]
+
+
+def is_general_query(query: str) -> bool:
+    """True for general/meta queries, False for document queries."""
+    return plan_query(query) is None
 
 
 # ─── System Prompts ──────────────────────────────────────────────────────────
@@ -70,110 +97,93 @@ SYSTEM_PROMPT_GENERAL = (
     "from BMW, Ford, and Tesla. Answer general questions helpfully and concisely."
 )
 
+MSG_KB_UNAVAILABLE = (
+    "I'm sorry, but the document knowledge base is not currently available. "
+    "This could be because:\n"
+    "1. The document store is still being initialized\n"
+    "2. No documents have been uploaded yet\n\n"
+    "Please try again in a few moments or contact the administrator."
+)
+
+MSG_NO_CONTEXT = (
+    "I couldn't find any relevant documents to answer your question. "
+    "This might be because:\n"
+    "1. The documents don't contain information about that topic\n"
+    "2. The question is outside the scope of the uploaded documents\n\n"
+    "Try asking about Tesla, BMW, or Ford annual reports, or check if the documents have been properly uploaded."
+)
+
+
+# ─── LLM call helpers ────────────────────────────────────────────────────────
+
+def _complete(messages, temperature):
+    response = client.chat.completions.create(
+        model=LLM_MODEL, messages=messages, temperature=temperature,
+    )
+    return (response.choices[0].message.content or "").strip(), response
+
 
 # ─── Answer Generation ───────────────────────────────────────────────────────
 
-# Step 4: Implementation of answer generation
+def _prepare(query, document_filter):
+    """Plan + retrieve. Returns (messages, temperature, context) or a fixed message string."""
+    sub_queries = plan_query(query)
+
+    # Route 1: general / meta questions — skip retrieval
+    if sub_queries is None:
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT_GENERAL},
+            {"role": "user", "content": query},
+        ]
+        return messages, 0.7, ""
+
+    # Route 2: document questions — full RAG pipeline
+    retriever = _get_retriever()
+    if not retriever.is_available:
+        return MSG_KB_UNAVAILABLE
+
+    from retrieval.retriever import retrieve_aggregated_context
+    context = retrieve_aggregated_context(query, retriever, document_filter, sub_queries=sub_queries)
+    if not context.strip():
+        return MSG_NO_CONTEXT
+
+    context = truncate_context(context)
+    prompt = (
+        f"Answer the following question using the retrieved context.\n\n"
+        f"Question: {query}\n\n"
+        f"Retrieved Context:\n{context}"
+    )
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT_RAG},
+        {"role": "user", "content": prompt},
+    ]
+    return messages, 0.1, context
+
+
 def generate_answer(query, return_details=False, document_filter=None):
     """
-    Generate an answer using the RAG pipeline (retrieve + generate).
-    Automatically classifies the query: general/meta questions are answered
-    directly without document retrieval; document-related queries go through
-    the full RAG pipeline.
+    Generate an answer using the RAG pipeline (plan + retrieve + generate).
+    General/meta questions are answered directly without retrieval; document
+    questions go through the full RAG pipeline.
 
     Args:
         query: The user's question.
         return_details: If True, return a dict with answer, context, and raw response.
-                        If False (default), return just the answer string.
         document_filter: Optional metadata filter to restrict search to specific documents.
 
     Returns:
         str (default) or dict with 'answer', 'context', 'response' keys.
     """
-
-    # ── Route 1: General / meta questions — skip retrieval ──────────────
-    if is_general_query(query):
-        response = client.chat.completions.create(
-            model=LLM_MODEL,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT_GENERAL},
-                {"role": "user", "content": query},
-            ],
-            temperature=0.7,
-        )
-        answer = response.choices[0].message.content.strip()
-
+    prepared = _prepare(query, document_filter)
+    if isinstance(prepared, str):  # fixed message, no LLM answer
         if return_details:
-            return {
-                "answer": answer,
-                "context": "",
-                "response": response,
-            }
-        return answer
+            return {"answer": prepared, "context": "", "response": None}
+        return prepared
 
-    # ── Route 2: Document questions — full RAG pipeline ─────────────────
-    retriever = _get_retriever()
-
-    if not retriever.is_available:
-        answer = (
-            "I'm sorry, but the document knowledge base is not currently available. "
-            "This could be because:\n"
-            "1. The document store is still being initialized\n"
-            "2. No documents have been uploaded yet\n\n"
-            "Please try again in a few moments or contact the administrator."
-        )
-        if return_details:
-            return {
-                "answer": answer,
-                "context": "",
-                "response": None,
-            }
-        return answer
-    
-    from retrieval.retriever import retrieve_aggregated_context
-    aggregated_context = retrieve_aggregated_context(query, retriever, document_filter)
-    
-    # If no context is retrieved, provide a helpful message
-    if not aggregated_context.strip():
-        answer = (
-            "I couldn't find any relevant documents to answer your question. "
-            "This might be because:\n"
-            "1. The documents don't contain information about that topic\n"
-            "2. The question is outside the scope of the uploaded documents\n\n"
-            "Try asking about Tesla, BMW, or Ford annual reports, or check if the documents have been properly uploaded."
-        )
-        if return_details:
-            return {
-                "answer": answer,
-                "context": "",
-                "response": None,
-            }
-        return answer
-    
-    aggregated_context = truncate_context(aggregated_context)
-
-    prompt = (
-        f"Answer the following question using the retrieved context.\n\n"
-        f"Question: {query}\n\n"
-        f"Retrieved Context:\n{aggregated_context}"
-    )
-    
-    response = client.chat.completions.create(
-        model=LLM_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT_RAG},
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.1,
-    )
-    answer = response.choices[0].message.content.strip()
-
+    messages, temperature, context = prepared
+    answer, response = _complete(messages, temperature)
     if return_details:
-        return {
-            "answer": answer,
-            "context": aggregated_context,
-            "response": response,
-        }
+        return {"answer": answer, "context": context, "response": response}
     return answer
 
 
@@ -182,16 +192,17 @@ def generate_answer(query, return_details=False, document_filter=None):
 def generate_answer_for_uploads(query: str, session_retriever) -> str:
     """Generate an answer from user-uploaded documents.
 
-    Simpler path than the default KB: no intent classification, no query
-    decomposition, no metadata filtering — just vector search + LLM.
+    Simpler path than the default KB: no query planning, no metadata
+    filtering — just vector search + LLM.
     """
     results = session_retriever.search(query, k=5)
 
     if not results:
-        return (
+        msg = (
             "I couldn't find relevant information in your uploaded documents. "
             "Try rephrasing your question or uploading additional files."
         )
+        return msg
 
     context = "\n\n".join(
         f"Document: {r['metadata'].get('file_name', 'unknown')}, "
@@ -205,14 +216,8 @@ def generate_answer_for_uploads(query: str, session_retriever) -> str:
         f"Question: {query}\n\n"
         f"Retrieved Context:\n{context}"
     )
-
-    response = client.chat.completions.create(
-        model=LLM_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT_UPLOAD_RAG},
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.1,
-    )
-    return response.choices[0].message.content.strip()
-
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT_UPLOAD_RAG},
+        {"role": "user", "content": prompt},
+    ]
+    return _complete(messages, 0.1)[0]

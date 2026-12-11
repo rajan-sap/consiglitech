@@ -7,7 +7,6 @@ from typing import List, Dict, Any, Optional
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from ingestion.constants import EMBEDDING_MODEL_NAME, VECTOR_DB_PATH
-from llm_config import llm_client as client, LLM_MODEL
 import chromadb
 
 # Step 1: Implementation of ChromaDB connection
@@ -19,47 +18,8 @@ def connect_chromadb(path="./chroma_db"):
 
 
 
-# Step 2: Implementation of query decompostion
-def decompose_query(query, model=LLM_MODEL):
-    """
-    Decompose a query into single-shot factual questions using LLM. Returns a list of queries (strings).
-    """
-    try:
-        system_prompt = (
-            "You are a helpful assistant that decomposes complex queries into atomic factual questions. "
-            "Each decomposed query should be a single, self-contained question that can be answered with a fact."
-            "Do not include any metadata or explanations."
-            
-        )
-        # Few-shot example: all content is plain string
-        example_user = "Provide a summary of revenue figures for Tesla, BMW, and Ford over the past three years."
-        example_assistant = (
-            "What was Tesla's revenue for the year 2020?\n"
-            "What was Tesla's revenue for the year 2022?\n"
-            "What was BMW's revenue for the year 2020?\n"
-            "What was BMW's revenue for the year 2022?\n"
-            "What was Ford's revenue for the year 2020?\n"
-            "What was Ford's revenue for the year 2022?"
-        )
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": example_user},
-            {"role": "assistant", "content": example_assistant},
-            {"role": "user", "content": query},
-        ]
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages
-        )
-        if hasattr(response, "choices") and response.choices:
-            content = response.choices[0].message.content
-            queries = [line.strip() for line in content.splitlines() if line.strip()]
-            queries = [q for q in queries if not q.lower().startswith("error communicating with openai")]
-            return queries
-        else:
-            return []
-    except Exception as e:
-        return [f"Error communicating with OpenAI: {e}"]
+# Step 2: Query decomposition lives in generation.generator.plan_query
+# (one LLM call that both routes the query and splits it into sub-questions).
 
 # Step 3: Implementaition of metadata extraction from query
 def extract_metadata_from_query(single_shot_query):
@@ -175,12 +135,17 @@ class Retriever:
 
 
 
-def retrieve_aggregated_context(query, retriever, document_filter=None):
-    """Decompose query, extract metadata, search, and aggregate results."""
-    aggregated_context = ""
-    decomposed_queries = decompose_query(query)
+def retrieve_aggregated_context(query, retriever, document_filter=None, sub_queries=None):
+    """Search each sub-question and aggregate the results into one context string.
 
-    for single_query in decomposed_queries:
+    sub_queries: the decomposed questions from plan_query. If None, the query is planned here.
+    """
+    if sub_queries is None:
+        from generation.generator import plan_query  # lazy: avoids a circular import
+        sub_queries = plan_query(query) or [query]
+
+    aggregated_context = ""
+    for single_query in sub_queries:
         metadata_for_query = extract_metadata_from_query(single_query)
 
         if document_filter:
