@@ -88,6 +88,11 @@ section[data-testid="stSidebar"] hr { border-color: #1e222b; margin: 0.5rem 0; }
     background: #1a2332; border-color: #232d3b;
     flex-direction: row-reverse; margin-left: auto; max-width: 70%;
 }
+/* Muted avatars: grey robot for the assistant, a plain "You" label for the user */
+[data-testid="stChatMessageAvatarAssistant"] { background: #1c2028 !important; color: #6b7280 !important; }
+[data-testid="stChatMessageAvatarUser"] { background: #2a2d35 !important; color: #8b919a !important; width: auto !important; padding: 0 0.5rem; }
+[data-testid="stChatMessageAvatarUser"] > * { display: none; }
+[data-testid="stChatMessageAvatarUser"]::after { content: "You"; font-size: 0.75rem; font-weight: 600; }
 [data-testid="stChatMessageContent"] { line-height: 1.6; font-size: 0.95rem; color: #a0a7b0; }
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {
     color: #bcc5d0; text-align: right;
