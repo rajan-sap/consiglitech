@@ -29,10 +29,20 @@ def _get_secret(key: str, fallback: str = "") -> str:
 # PROVIDER TOGGLE  — change this section to switch providers
 # =============================================================================
 
-# --- Gemini (Google, OpenAI-compatible endpoint) ---
-LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-LLM_MODEL = "gemini-2.5-flash"
-LLM_API_KEY = _get_secret("GEMINI_API_KEY")
+# --- OpenRouter (OpenAI-compatible endpoint, free models end in ":free") ---
+LLM_BASE_URL = "https://openrouter.ai/api/v1"
+LLM_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+LLM_API_KEY = _get_secret("OPENROUTER_API_KEY")
+
+# --- Groq — uncomment these and comment out the block above ---
+# LLM_BASE_URL = "https://api.groq.com/openai/v1"
+# LLM_MODEL = "llama-3.3-70b-versatile"
+# LLM_API_KEY = _get_secret("GROQ_API_KEY")
+
+# --- Gemini (Google) — uncomment these and comment out the block above ---
+# LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# LLM_MODEL = "gemini-2.5-flash"
+# LLM_API_KEY = _get_secret("GEMINI_API_KEY")
 
 # --- LM Studio (local) — uncomment these and comment out the block above ---
 # LLM_BASE_URL = "http://localhost:1234/v1"

@@ -5,9 +5,8 @@ import os
 import re
 from typing import List, Dict, Any, Optional
 from langchain_chroma import Chroma
-from langchain_huggingface import HuggingFaceEmbeddings
-from ingestion.constants import EMBEDDING_MODEL_NAME, VECTOR_DB_PATH
-from llm_config import llm_client as client, LLM_MODEL
+from ingestion.constants import VECTOR_DB_PATH
+from retrieval.session_retriever import get_shared_embeddings
 import chromadb
 
 # Step 1: Implementation of ChromaDB connection
@@ -19,47 +18,8 @@ def connect_chromadb(path="./chroma_db"):
 
 
 
-# Step 2: Implementation of query decompostion
-def decompose_query(query, model=LLM_MODEL):
-    """
-    Decompose a query into single-shot factual questions using LLM. Returns a list of queries (strings).
-    """
-    try:
-        system_prompt = (
-            "You are a helpful assistant that decomposes complex queries into atomic factual questions. "
-            "Each decomposed query should be a single, self-contained question that can be answered with a fact."
-            "Do not include any metadata or explanations."
-            
-        )
-        # Few-shot example: all content is plain string
-        example_user = "Provide a summary of revenue figures for Tesla, BMW, and Ford over the past three years."
-        example_assistant = (
-            "What was Tesla's revenue for the year 2020?\n"
-            "What was Tesla's revenue for the year 2022?\n"
-            "What was BMW's revenue for the year 2020?\n"
-            "What was BMW's revenue for the year 2022?\n"
-            "What was Ford's revenue for the year 2020?\n"
-            "What was Ford's revenue for the year 2022?"
-        )
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": example_user},
-            {"role": "assistant", "content": example_assistant},
-            {"role": "user", "content": query},
-        ]
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages
-        )
-        if hasattr(response, "choices") and response.choices:
-            content = response.choices[0].message.content
-            queries = [line.strip() for line in content.splitlines() if line.strip()]
-            queries = [q for q in queries if not q.lower().startswith("error communicating with openai")]
-            return queries
-        else:
-            return []
-    except Exception as e:
-        return [f"Error communicating with OpenAI: {e}"]
+# Step 2: Query decomposition lives in generation.generator.plan_query
+# (one LLM call that both routes the query and splits it into sub-questions).
 
 # Step 3: Implementaition of metadata extraction from query
 def extract_metadata_from_query(single_shot_query):
@@ -107,11 +67,7 @@ class Retriever:
     # Helper functions are now imported from utils.py for modularity
 
     def __init__(self, filtered_ids: Optional[List[str]] = None, query: Optional[str] = None):
-        self.embeddings = HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL_NAME,
-            model_kwargs={"device": "cpu"},
-            encode_kwargs={"normalize_embeddings": True},
-        )
+        self.embeddings = get_shared_embeddings()  # same model instance as upload search
         self.vector_store = None
         self.is_available = False
 
@@ -157,8 +113,9 @@ class Retriever:
             if metadata_filter:
                 filter_to_use = {k: v for k, v in metadata_filter.items() if v is not None}
 
-                if "company" in filter_to_use and isinstance(filter_to_use["company"], list):
-                    del filter_to_use["company"]
+                company = filter_to_use.get("company")
+                if isinstance(company, list):
+                    filter_to_use["company"] = company[0] if len(company) == 1 else {"$in": company}
 
                 if len(filter_to_use) == 0:
                     chroma_filter = None
@@ -174,20 +131,34 @@ class Retriever:
 
 
 
-def retrieve_aggregated_context(query, retriever, document_filter=None):
-    """Decompose query, extract metadata, search, and aggregate results."""
-    aggregated_context = ""
-    decomposed_queries = decompose_query(query)
+def _source_label(metadata):
+    """Short citation header, e.g. 'Tesla 2023 Annual Report, p.20'."""
+    name = " ".join(str(metadata[k]) for k in ("company", "year", "document_type") if metadata.get(k))
+    name = name or metadata.get("file_name", "Unknown source")
+    page = metadata.get("page_number")
+    return f"{name}, p.{page}" if page is not None else name
 
-    for single_query in decomposed_queries:
+
+def retrieve_aggregated_context(query, retriever, document_filter=None, sub_queries=None):
+    """Search each sub-question, drop duplicate chunks, and join them into one context string.
+
+    sub_queries: the decomposed questions from plan_query. If None, the query is planned here.
+    """
+    if sub_queries is None:
+        from generation.generator import plan_query  # lazy: avoids a circular import
+        sub_queries = plan_query(query) or [query]
+
+    blocks, seen = [], set()
+    for single_query in sub_queries:
         metadata_for_query = extract_metadata_from_query(single_query)
 
         if document_filter:
             metadata_for_query = {**(metadata_for_query or {}), **document_filter}
 
-        results = retriever.search(single_query, k=3, metadata_filter=metadata_for_query)
+        for res in retriever.search(single_query, k=3, metadata_filter=metadata_for_query):
+            if res["document"] in seen:
+                continue
+            seen.add(res["document"])
+            blocks.append(f"[{_source_label(res['metadata'])}]\n{res['document']}")
 
-        for res in results:
-            aggregated_context += f"Document: {res['document']}\nMetadata: {res['metadata']}\n\n"
-
-    return aggregated_context
+    return "\n\n".join(blocks)

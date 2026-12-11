@@ -26,7 +26,7 @@ if not LLM_API_KEY:
     st.warning(
         "⚠️ **LLM API key not found.** The app cannot generate answers.\n\n"
         "If you're running locally, create `.streamlit/secrets.toml` with:\n"
-        "```\nGEMINI_API_KEY = \"your_key_here\"\n```\n\n"
+        "```\nOPENROUTER_API_KEY = \"your_key_here\"\n```\n\n"
         "On Streamlit Cloud, go to **Settings → Secrets** and add the key there.",
         icon="🔑",
     )
@@ -428,7 +428,9 @@ with st.sidebar:
 
     # ── Tech Stack ──
     st.markdown("##### Stack")
-    if LLM_BASE_URL and "groq" in LLM_BASE_URL:
+    if LLM_BASE_URL and "openrouter" in LLM_BASE_URL:
+        _llm_provider = "OpenRouter"
+    elif LLM_BASE_URL and "groq" in LLM_BASE_URL:
         _llm_provider = "Groq"
     elif LLM_BASE_URL and "localhost" in LLM_BASE_URL:
         _llm_provider = "LM Studio"
@@ -515,7 +517,8 @@ with tab_kb:
         else:
             try:
                 with st.spinner("Searching documents..."):
-                    answer = generate_answer(query)
+                    chunks = generate_answer(query, stream=True)  # plan + retrieve happen here
+                answer = st.write_stream(chunks)  # answer text appears as it's generated
                 st.session_state.query_count += 1
                 if st.session_state.query_count >= MAX_FREE_QUERIES:
                     st.session_state.limit_hit_time = time.time()
@@ -611,7 +614,8 @@ with tab_upload:
             else:
                 try:
                     with st.spinner("Searching your documents..."):
-                        answer = generate_answer_for_uploads(query, st.session_state.user_retriever)
+                        chunks = generate_answer_for_uploads(query, st.session_state.user_retriever, stream=True)
+                    answer = st.write_stream(chunks)
                     st.session_state.query_count += 1
                 except Exception as e:
                     error_type = type(e).__name__
@@ -624,3 +628,10 @@ with tab_upload:
             "Upload documents above to get started.</p>",
             unsafe_allow_html=True,
         )
+
+# ─────────────────────────────────────────────
+# WARM-UP: load the embedding model + vector store once per server process,
+# after the page has rendered, so the first question doesn't pay the ~10 s load.
+# ─────────────────────────────────────────────
+from generation.generator import _get_retriever
+_get_retriever()
