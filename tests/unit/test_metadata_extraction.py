@@ -1,9 +1,9 @@
 """
-Unit tests — Metadata Extraction and Search Filters
+Unit tests — Metadata Extraction, Search Filters, Context Aggregation
 
 These validate the pure-logic retrieval code in retrieval/retriever.py
 (the code the app actually runs): parsing company names, years, and document
-types out of queries, and turning them into ChromaDB filters.
+types out of queries, turning them into ChromaDB filters, and assembling context.
 No LLM calls and no vector store needed.
 """
 
@@ -114,3 +114,28 @@ class TestSearchFilter:
     def test_empty_filter_is_none(self):
         assert self._filter_used({"company": None, "year": None}) is None
 
+
+class TestAggregatedContext:
+    """retrieve_aggregated_context: dedup + short source labels."""
+
+    def _chunk(self, text, page):
+        return {"document": text,
+                "metadata": {"company": "Tesla", "year": "2023", "document_type": "Annual Report",
+                             "page_number": page, "file_name": "Tesla_Annual_Report_2023.pdf"},
+                "cosine_similarity": 0.9}
+
+    def test_duplicate_chunks_appear_once(self):
+        from retrieval.retriever import retrieve_aggregated_context
+        retriever = MagicMock()
+        retriever.search.return_value = [self._chunk("Revenue was $96.8B.", 20), self._chunk("Deliveries rose.", 3)]
+        ctx = retrieve_aggregated_context("q", retriever, sub_queries=["Tesla revenue 2023?", "Tesla 2023 revenue?"])
+        assert ctx.count("Revenue was $96.8B.") == 1
+        assert ctx.count("Deliveries rose.") == 1
+
+    def test_context_has_source_label_not_raw_metadata(self):
+        from retrieval.retriever import retrieve_aggregated_context
+        retriever = MagicMock()
+        retriever.search.return_value = [self._chunk("Revenue was $96.8B.", 20)]
+        ctx = retrieve_aggregated_context("q", retriever, sub_queries=["Tesla revenue 2023?"])
+        assert ctx == "[Tesla 2023 Annual Report, p.20]\nRevenue was $96.8B."
+        assert "file_name" not in ctx

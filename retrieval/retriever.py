@@ -135,8 +135,16 @@ class Retriever:
 
 
 
+def _source_label(metadata):
+    """Short citation header, e.g. 'Tesla 2023 Annual Report, p.20'."""
+    name = " ".join(str(metadata[k]) for k in ("company", "year", "document_type") if metadata.get(k))
+    name = name or metadata.get("file_name", "Unknown source")
+    page = metadata.get("page_number")
+    return f"{name}, p.{page}" if page is not None else name
+
+
 def retrieve_aggregated_context(query, retriever, document_filter=None, sub_queries=None):
-    """Search each sub-question and aggregate the results into one context string.
+    """Search each sub-question, drop duplicate chunks, and join them into one context string.
 
     sub_queries: the decomposed questions from plan_query. If None, the query is planned here.
     """
@@ -144,16 +152,17 @@ def retrieve_aggregated_context(query, retriever, document_filter=None, sub_quer
         from generation.generator import plan_query  # lazy: avoids a circular import
         sub_queries = plan_query(query) or [query]
 
-    aggregated_context = ""
+    blocks, seen = [], set()
     for single_query in sub_queries:
         metadata_for_query = extract_metadata_from_query(single_query)
 
         if document_filter:
             metadata_for_query = {**(metadata_for_query or {}), **document_filter}
 
-        results = retriever.search(single_query, k=3, metadata_filter=metadata_for_query)
+        for res in retriever.search(single_query, k=3, metadata_filter=metadata_for_query):
+            if res["document"] in seen:
+                continue
+            seen.add(res["document"])
+            blocks.append(f"[{_source_label(res['metadata'])}]\n{res['document']}")
 
-        for res in results:
-            aggregated_context += f"Document: {res['document']}\nMetadata: {res['metadata']}\n\n"
-
-    return aggregated_context
+    return "\n\n".join(blocks)
