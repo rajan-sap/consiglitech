@@ -482,7 +482,7 @@ with tab_kb:
 
         example_questions = [
             "What was Tesla's revenue in 2022 and 2023?",
-            "Which Tesla models were in development phase in 2022?",
+            "Which Tesla models were in development phase in 2023?",
             "Compare BMW and Ford's net income over the past 3 years",
         ]
         cols = st.columns(3)
