@@ -623,8 +623,11 @@ with tab_upload:
         )
 
 # ─────────────────────────────────────────────
-# WARM-UP: load the embedding model + vector store once per server process,
-# after the page has rendered, so the first question doesn't pay the ~10 s load.
+# WARM-UP: load the embedding model + vector store in a background thread, once
+# per server process, while the user reads the page and types their question.
+# The page never shows it; a question asked mid-load just waits for it to finish.
 # ─────────────────────────────────────────────
-from generation.generator import _get_retriever
-_get_retriever()
+import threading
+import generation.generator as _gen
+if _gen._retriever is None and not any(t.name == "kb-warmup" for t in threading.enumerate()):
+    threading.Thread(target=_gen._get_retriever, name="kb-warmup", daemon=True).start()
